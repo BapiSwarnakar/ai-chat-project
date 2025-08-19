@@ -1,0 +1,196 @@
+package com.stech.ai_chat.service.impl;
+
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import org.springframework.stereotype.Service;
+
+import com.stech.ai_chat.dto.request.RoleRequest;
+import com.stech.ai_chat.entity.PermissionEntity;
+import com.stech.ai_chat.entity.RoleEntity;
+import com.stech.ai_chat.exception.CustomOperationNotAllowedException;
+import com.stech.ai_chat.exception.CustomResourceAlreadyExistsException;
+import com.stech.ai_chat.exception.CustomResourceNotFoundException;
+import com.stech.ai_chat.repository.PermissionRepository;
+import com.stech.ai_chat.repository.RoleRepository;
+import com.stech.ai_chat.service.RoleService;
+
+import jakarta.transaction.Transactional;
+import lombok.extern.slf4j.Slf4j;
+
+@Service
+@Transactional
+@Slf4j
+public class RoleServiceImpl implements RoleService {
+
+    private final RoleRepository roleRepository;
+    private final PermissionRepository permissionRepository;
+    
+    public RoleServiceImpl(RoleRepository roleRepository, PermissionRepository permissionRepository) {
+        this.roleRepository = roleRepository;
+        this.permissionRepository = permissionRepository;
+    }
+
+    @Override
+    public RoleEntity createRole(RoleRequest request) {
+        if (roleRepository.existsByName(request.getName())) {
+            throw new CustomResourceAlreadyExistsException("Role already exists with name: " + request.getName());
+        }
+        log.info("Creating role: {}", request);
+        RoleEntity role = new RoleEntity();
+        role.setName(request.getName());
+        role.setDescription(request.getDescription());
+        role.setActive(request.isActive());
+        role.setFullAccess(request.isFullAccess());
+
+        if (request.getPermissionId() != null && !request.getPermissionId().isEmpty()) {
+            Set<PermissionEntity> permissions = request.getPermissionId().stream()
+                .map(permissionId -> permissionRepository.findById(permissionId)
+                    .orElseThrow(() -> new CustomResourceNotFoundException("Permission not found: " + permissionId)))
+                .collect(Collectors.toSet());
+
+            if (permissions.size() != request.getPermissionId().size()) {
+                List<Long> missingPermissions = request.getPermissionId().stream()
+                    .filter(id -> permissionRepository.findById(id).isEmpty())
+                    .toList();
+                    
+                throw new CustomResourceNotFoundException(
+                    "The following permissions were not found: " + String.join(", ", missingPermissions.stream()
+                        .map(String::valueOf)
+                        .toList())
+                );
+            }
+            
+            role.setPermissions(permissions);
+        }
+
+        RoleEntity savedRole = roleRepository.save(role);
+        savedRole.setUsers(null); // Avoid loading users to prevent circular references
+        savedRole.setPermissions(savedRole.getPermissions().stream()
+            .map(permission -> {
+                permission.setRoles(null); // Avoid loading roles to prevent circular references
+                return permission;
+            })
+            .collect(Collectors.toSet()));
+        return savedRole;
+    }
+
+    @Override
+    public RoleEntity getRoleById(Long id) {
+        RoleEntity role = roleRepository.findById(id)
+            .orElseThrow(() -> new CustomResourceNotFoundException("Role not found with id: " + id));
+        role.setUsers(null); // Avoid loading users to prevent circular references
+        role.setPermissions(role.getPermissions().stream()
+            .map(permission -> {
+                permission.setRoles(null); // Avoid loading roles to prevent circular references
+                return permission;
+            })
+            .collect(Collectors.toSet()));
+        return role;
+    }
+
+    @Override
+    public List<RoleEntity> getAllRoles() {
+        List<RoleEntity> roles = roleRepository.findAll();
+        return roles.stream()
+            .map(role -> {
+                role.setUsers(null); // Avoid loading users to prevent circular references
+                role.setPermissions(role.getPermissions().stream()
+                    .map(permission -> {
+                        permission.setRoles(null); // Avoid loading roles to prevent circular references
+                        return permission;
+                    })
+                    .collect(Collectors.toSet()));
+                return role;
+            })
+            .toList();
+    }
+
+    @Override
+    public RoleEntity updateRole(Long id, RoleRequest request) {
+        RoleEntity role = getRoleById(id);
+        
+        if (request.getName() != null && !request.getName().equals(role.getName())) {
+            if (roleRepository.existsByName(request.getName())) {
+                throw new CustomResourceAlreadyExistsException("Role already exists with name: " + request.getName());
+            }
+            role.setName(request.getName());
+        }
+        
+        if (request.getDescription() != null) {
+            role.setDescription(request.getDescription());
+        }
+        role.setActive(request.isActive());
+        role.setFullAccess(request.isFullAccess());
+        
+        if (request.getPermissionId() != null) {
+            Set<PermissionEntity> permissions = request.getPermissionId().stream()
+                .map(permissionId -> permissionRepository.findById(permissionId)
+                    .orElseThrow(() -> new CustomResourceNotFoundException("Permission not found: " + permissionId)))
+                .collect(Collectors.toSet());
+            role.setPermissions(permissions);
+        }
+
+        RoleEntity savedRole = roleRepository.save(role);
+        savedRole.setUsers(null); // Avoid loading users to prevent circular references
+        savedRole.setPermissions(savedRole.getPermissions().stream()
+            .map(permission -> {
+                permission.setRoles(null); // Avoid loading roles to prevent circular references
+                return permission;
+            })
+            .collect(Collectors.toSet()));
+        return savedRole;
+    }
+
+    @Override
+    public void deleteRole(Long id) {
+        RoleEntity role = getRoleById(id);
+        if (role.getUsers() != null && !role.getUsers().isEmpty()) {
+            throw new CustomOperationNotAllowedException(
+                "Cannot delete role assigned to users. First unassign the role from all users."
+            );
+        }
+        roleRepository.delete(role);
+    }
+
+    @Override
+    public RoleEntity addPermissionToRole(Long roleId, Long permissionId) {
+        RoleEntity role = getRoleById(roleId);
+        PermissionEntity permission = permissionRepository.findById(permissionId)
+            .orElseThrow(() -> new CustomResourceNotFoundException("Permission not found with id: " + permissionId));
+        
+        if (role.getPermissions().contains(permission)) {
+            throw new CustomResourceAlreadyExistsException(
+                "Permission already assigned to this role"
+            );
+        }
+        
+        role.getPermissions().add(permission);
+        RoleEntity savedRole = roleRepository.save(role);
+        savedRole.setUsers(null); // Avoid loading users to prevent circular references
+        savedRole.setPermissions(savedRole.getPermissions().stream()
+            .map(permission1 -> {
+                permission1.setRoles(null); // Avoid loading roles to prevent circular references
+                return permission1;
+            })
+            .collect(Collectors.toSet()));
+        return savedRole;
+    }
+
+    @Override
+    public RoleEntity removePermissionFromRole(Long roleId, Long permissionId) {
+        RoleEntity role = getRoleById(roleId);
+        PermissionEntity permission = permissionRepository.findById(permissionId)
+            .orElseThrow(() -> new CustomResourceNotFoundException("Permission not found with id: " + permissionId));
+        
+        if (!role.getPermissions().contains(permission)) {
+            throw new CustomResourceNotFoundException(
+                "Permission not assigned to this role"
+            );
+        }
+        
+        role.getPermissions().remove(permission);
+        return roleRepository.save(role);
+    }
+}
